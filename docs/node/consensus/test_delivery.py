@@ -1,3 +1,8 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from analyze_delivery import read_events, summarize, summarize_winners
@@ -117,6 +122,42 @@ class DeliveryTest(unittest.TestCase):
                 '\x1b[3mslot_offset_ms\x1b[0m\x1b[2m=\x1b[0m8000 \x1b[3mlimit_count\x1b[0m\x1b[2m=\x1b[0m1 '
                 '\x1b[3msearcher_count\x1b[0m\x1b[2m=\x1b[0m2')
         self.assertEqual(summarize(read_events([line]))["per_round"][0]["orders"], 3)
+
+
+class DeliveryCliTest(unittest.TestCase):
+    def run_cli(self, *args):
+        script = Path(__file__).with_name("analyze_delivery.py")
+        return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+
+    def test_rejects_invalid_endpoint_mapping_before_opening_inputs(self):
+        for mapping in ("missing-separator", "=Builder", "https://builder.example="):
+            with self.subTest(mapping=mapping):
+                result = self.run_cli("unopened.log", "--winners", "unopened.csv",
+                                      "--endpoint-builder", mapping)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("expected ORIGIN=BUILDER", result.stderr)
+
+    def test_endpoint_mapping_requires_winner_csv(self):
+        result = self.run_cli("unopened.log", "--endpoint-builder", "https://builder.example=Builder")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--endpoint-builder requires --winners", result.stderr)
+
+    def test_accepts_builder_name_with_equals_sign(self):
+        with TemporaryDirectory() as directory:
+            journal = Path(directory) / "node.log"
+            events = [
+                CUTOFF.format(block=42, orders=0),
+                endpoint_event("08.001000", "endpoint_request", "angstrom", 0),
+            ]
+            journal.write_text("\n".join(events), encoding="utf-8")
+            winners = Path(directory) / "winners.csv"
+            winners.write_text("target_block,builder\n42,Builder=East\n", encoding="utf-8")
+            result = self.run_cli(str(journal), "--winners", str(winners), "--endpoint-builder",
+                                  "https://angstrom0.example=Builder=East")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builders = json.loads(result.stdout)["by_winning_builder"]["builders"]
+        self.assertEqual(builders["Builder=East"]["sent"], 1)
 
 
 if __name__ == "__main__":

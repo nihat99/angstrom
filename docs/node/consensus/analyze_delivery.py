@@ -225,13 +225,22 @@ def summarize(events):
             "per_round": rows}
 
 
+def endpoint_builder_mapping(value):
+    origin, separator, builder = value.partition("=")
+    if not separator or not origin.strip() or not builder.strip():
+        raise argparse.ArgumentTypeError("expected ORIGIN=BUILDER with a non-empty origin and builder")
+    return origin, builder
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("journals", nargs="+", help="journalctl -o cat output, one node per file")
     parser.add_argument("--winners", help="CSV with target_block,builder for each target block")
-    parser.add_argument("--endpoint-builder", action="append", default=[], metavar="ORIGIN=BUILDER",
-                        help="map a builder endpoint origin to its name in --winners")
+    parser.add_argument("--endpoint-builder", action="append", default=[], type=endpoint_builder_mapping,
+                        metavar="ORIGIN=BUILDER", help="map a builder endpoint origin to its name in --winners")
     args = parser.parse_args()
+    if args.endpoint_builder and not args.winners:
+        parser.error("--endpoint-builder requires --winners")
     nodes = {}
     for path in args.journals:
         with open(path, errors="replace") as source:
@@ -244,7 +253,7 @@ def main():
     if args.winners:
         with open(args.winners, newline="") as source:
             winners = {int(r["target_block"]): r["builder"] for r in csv.DictReader(source)}
-        origin_builders = dict(pair.split("=", 1) for pair in args.endpoint_builder)
+        origin_builders = dict(args.endpoint_builder)
         rows = [row for summary in nodes.values() for row in summary["per_round"]]
         report["by_winning_builder"] = summarize_winners(rows, winners, origin_builders)
     print(json.dumps(report, indent=2))
